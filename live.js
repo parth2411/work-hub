@@ -10,7 +10,7 @@ const isAgent = app => app in live.agents;
 
 // On GitHub Pages the laptop's address changes, so it is read from address.json and read again when a call fails.
 let base = '', locating, located = 0;
-const goodAddress = location.hostname === 'localhost' ? /^http:\/\/localhost:\d+$/ : /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/;
+const goodAddress = location.hostname === 'localhost' ? /^http:\/\/localhost:\d+$/ : /^https:\/\/([a-z0-9-]+\.trycloudflare\.com|[a-z0-9-]+\.[a-z0-9-]+\.ts\.net)$/;
 const locate = () => locating ??= (async () => {
   if (Date.now() - located > 8000) {
     located = Date.now();
