@@ -37,7 +37,13 @@ function home() {
     return tile(app, waiting ? `${waiting} need${waiting === 1 ? 's' : ''} you` : `${running} running`,
       (LIVE ? `${agentNote(app)}: ` : '') + (waiting ? `${running} running` : 'nothing waiting'));
   };
-  return head('Work Hub', LIVE ? '' : undefined) + main('home', ['claude', 'codex'].filter(isAgent).map(agentTile).join('') + (!DATA.teams.length ? '' :   // the public page has no sample data
+  const officeTile = app => {
+    const o = live.office[app], unread = DATA[app].filter(i => i.unread).length, next = DATA[app].find(i => i.kind);
+    if (o.state !== 'on') return tile(app, ...OFFICE_STATE[o.state]);
+    return tile(app, unread ? `${unread} unread` : 'All read', (o.practice ? 'Practice: ' : '') +
+      (app === 'teams' ? DATA.teams[0]?.name ?? 'No chats' : next ? `${next.allDay ? 'All day' : clock(next.at)} ${next.subject}` : 'No meetings soon'));
+  };
+  return head('Work Hub', LIVE ? '' : undefined) + main('home', ['claude', 'codex'].filter(isAgent).map(agentTile).join('') + ['teams', 'outlook'].filter(isOffice).map(officeTile).join('') + (isOffice('teams') || !DATA.teams.length ? '' :   // the public page has no sample data
     tile('teams', unreadChats ? `${unreadChats} unread` : 'All read', sample + DATA.teams[0].name) +
     tile('outlook', unreadMail ? `${unreadMail} unread` : 'All read', `${sample}${meeting?.from} ${meeting?.subject}`) +
     tile('jira', `${DATA.jira.filter(j => j.status === 'In progress').length} in progress`,
@@ -46,6 +52,16 @@ function home() {
 
 const agentList = app => btn('compose', '+ New task', '', 'new') +
   DATA[app].map(t => card(t.id, t.title, t.note || TASK_STATUS[t.status], t.elsewhere ? `${t.repo}, in VS Code` : t.repo, t.status === 'waiting')).join('');
+const officeList = app => DATA[app].map(i => app === 'teams' ? card(i.id, i.name, i.unread ? 'New' : clock(i.at), `${i.from && i.from !== i.name ? `${i.from}: ` : ''}${i.text}`, i.unread)
+  : card(i.id, i.kind ? i.subject : i.from, i.kind ? (i.allDay ? 'All day' : clock(i.at)) : i.unread ? 'New' : clock(i.at), i.kind ? `Meeting${i.from ? `, ${i.from}` : ''}` : i.subject, i.unread)).join('')
+  || `<p tabindex="0" data-key="empty">${{ signin: 'Press M in the Work Hub window on your laptop, then sign in to Microsoft there.', loading: 'Loading…', blocked: 'Your company has not allowed this. Ask your IT team.', offline: 'Microsoft cannot be reached right now.', on: 'Nothing here.' }[live.office[app].state]}</p>`;
+const officeDetail = (app, i) => {
+  const m = live.office[app].messages[i.id];
+  if (app === 'teams') return [i.name, m?.messages ? messageList(m.messages) : `<p>${esc(m?.text ?? 'Loading…')}</p>`, ''];
+  return [i.kind ? 'Meeting' : 'Email', `<h2>${esc(i.subject)}</h2><p class="meta">${esc([i.from, i.allDay ? 'All day' : i.kind ? `${clock(i.at)} to ${clock(i.end)}` : clock(i.at)].filter(Boolean).join(', '))}</p><p>${esc(m?.text ?? 'Loading…')}</p>`, ''];
+};
+const messageList = messages => messages.map(m =>
+  `<div class="msg ${m.from === 'You' ? 'me' : ''}"><small>${esc(m.from)}</small><p>${esc(m.text)}</p></div>`).join('');
 const lists = {
   codex: () => agentList('codex'),
   claude: () => agentList('claude'),
@@ -71,8 +87,7 @@ const agentDetail = t => [t.status === 'saved' ? t.from : TASK_STATUS[t.status],
 const details = {
   codex: agentDetail,
   claude: agentDetail,
-  teams: c => [c.name, c.messages.map(m =>
-    `<div class="msg ${m.from === 'You' ? 'me' : ''}"><small>${esc(m.from)}</small><p>${esc(m.text)}</p></div>`).join(''),
+  teams: c => [c.name, messageList(c.messages),
     btn('quick', 'On it', '', 'On it') + btn('quick', 'In 10 min', '', 'In 10 min') + btn('compose', 'Reply', 'primary')],
   outlook: m => [m.kind ? 'Meeting' : 'Email',
     `<h2>${esc(m.subject)}</h2><p class="meta">${esc(m.from)}, ${esc(m.time)}</p><p>${esc(m.body)}</p>` +
@@ -129,22 +144,23 @@ function render(next, keepScroll) {
   const scroll = keepScroll ? root.querySelector('main').scrollTop : 0;
   view = next;
   if (view.id && view.id !== 'new' && !find(view.app, view.id)) view = { screen: 'list', app: view.app };
-  if (LIVE && view.app && !isAgent(view.app) && !DATA[view.app].length) view = HOME;
+  if (LIVE && view.app && !isAgent(view.app) && !isOffice(view.app) && !DATA[view.app].length) view = HOME;
   if (view.app) root.dataset.app = view.app; else delete root.dataset.app;
   if (LIVE && !live.paired) root.innerHTML = pairScreen();
   else if (view.screen === 'home') root.innerHTML = home();
-  else if (view.screen === 'list') root.innerHTML = head(NAMES[view.app], isAgent(view.app) ? agentNote(view.app) : undefined) + main('list', lists[view.app]());
+  else if (view.screen === 'list') root.innerHTML = head(NAMES[view.app], noteOf(view.app)) + main('list', isOffice(view.app) ? officeList(view.app) : lists[view.app]());
   else if (view.screen === 'pick') root.innerHTML = pickScreen(view.app);
   else if (view.screen === 'compose') root.innerHTML = compose(view);
   else {
-    const [title, body, actions] = details[view.app](find(view.app, view.id));
-    root.innerHTML = head(title, isAgent(view.app) ? agentNote(view.app) : undefined) + main('detail', body, true) + `<footer>${actions}</footer>`;
+    const item = find(view.app, view.id);
+    const [title, body, actions] = isOffice(view.app) ? officeDetail(view.app, item) : details[view.app](item);
+    root.innerHTML = head(title, noteOf(view.app)) + main('detail', body, true) + `<footer>${actions}</footer>`;
   }
   root.querySelector('main').scrollTop = scroll;
   // Details focus the text first, so a double pinch cannot approve or send by accident.
   const wanted = lastFocus[keyOf(view)];
   const target = [...root.querySelectorAll('[data-key]')].find(e => e.dataset.key === wanted)
-    || root.querySelector('main[tabindex], textarea, input, [aria-pressed=true]') || root.querySelector('main button');
+    || root.querySelector('main[tabindex], textarea, input, [aria-pressed=true]') || root.querySelector('main button, main [tabindex]');
   target?.focus({ preventScroll: Boolean(keepScroll) });
 }
 const go = next => { history.pushState(next, ''); render(next); };
@@ -221,8 +237,9 @@ const actions = {
   app: app => go({ screen: 'list', app }),
   open: id => {
     const item = find(view.app, id);
-    if (view.app === 'teams') item.unread = 0;
-    if (view.app === 'outlook') item.unread = false;
+    if (isOffice(view.app)) { delete live.office[view.app].messages[id]; loadOffice(view.app, id); }   // reading here does not mark it as read
+    else if (view.app === 'teams') item.unread = 0;
+    else if (view.app === 'outlook') item.unread = false;
     if (LIVE && isAgent(view.app) && !item.mine) loadMessage(view.app, id);
     delete lastFocus[`detail/${view.app}/${id}`];
     go({ screen: 'detail', app: view.app, id });
