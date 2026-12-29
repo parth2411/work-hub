@@ -103,12 +103,17 @@ function compose({ app, id }) {
   const task = isLive && id !== 'new' && find(app, id);
   const note = !isLive ? 'Demo only. Nothing leaves this app.'
     : task ? (task.mine && !task.elsewhere ? `Project: ${task.repo}` : 'Continues in a copy. The original task stays as it is.')
-      : agent.projects.length === 1 ? `Project: ${agent.projects[0].name}` : 'Choose the project above.';
-  const picker = isLive && !task && agent.projects.length > 1 ? `<div class="tabs">${agent.projects.map(p =>
-    `<button data-act="project" data-value="${p.id}" data-key="project${p.id}" aria-pressed="${p.id === agent.project}"><span class="clip">${esc(p.name)}</span></button>`).join('')}</div>` : '';
-  return head(title, isLive ? agentNote(app) : undefined) + main('detail', picker +
+      : `Project: ${agent.projects.find(p => p.id === agent.project)?.name ?? 'none'}`;
+  return head(title, isLive ? agentNote(app) : undefined) + main('detail',
     `<textarea data-key="text" aria-label="${hint}" placeholder="${hint}"></textarea><p class="meta">${esc(note)}</p>`) +
     `<footer>${btn('back', 'Cancel') + btn('send', 'Send', 'primary')}</footer>`;
+}
+
+// Projects you used last come first, then the rest by name.
+function pickScreen(app) {
+  const used = p => Math.max(0, ...DATA[app].filter(t => t.repo === p.name).map(t => t.updated));
+  const sorted = live.agents[app].projects.map(p => ({ ...p, used: used(p) })).sort((a, b) => b.used - a.used || a.name.localeCompare(b.name));
+  return head('Choose a project', '') + main('list', sorted.map(p => btn('project', `<span class="clip">${esc(p.name)}</span>`, '', p.id)).join(''));
 }
 
 function pairScreen() {
@@ -129,6 +134,7 @@ function render(next, keepScroll) {
   if (LIVE && !live.paired) root.innerHTML = pairScreen();
   else if (view.screen === 'home') root.innerHTML = home();
   else if (view.screen === 'list') root.innerHTML = head(NAMES[view.app], isAgent(view.app) ? agentNote(view.app) : undefined) + main('list', lists[view.app]());
+  else if (view.screen === 'pick') root.innerHTML = pickScreen(view.app);
   else if (view.screen === 'compose') root.innerHTML = compose(view);
   else {
     const [title, body, actions] = details[view.app](find(view.app, view.id));
@@ -180,7 +186,7 @@ async function sendLive(text) {
     toast(`Sent to ${NAMES[app]}`);
     await refresh();   // so the new task is in the list before we go back to it
     lastFocus[`list/${app}/`] = `open${res.id}`;
-    history.go(task && res.id !== id ? -2 : -1);
+    history.go((task && res.id !== id) || view.picked ? -2 : -1);
   } catch (e) { leaving = false; toast(`Not sent. ${e.message}`); }   // the text stays on screen
 }
 async function act(path, data, done) {
@@ -206,6 +212,11 @@ function send(text) {
   toast('Sent (demo)');
 }
 
+function writeTo(id, picked) {
+  const next = { screen: 'compose', app: view.app, id: id || view.id, key: crypto.randomUUID(), picked };
+  delete lastFocus[keyOf(next)];
+  go(next);
+}
 const actions = {
   app: app => go({ screen: 'list', app }),
   open: id => {
@@ -218,9 +229,8 @@ const actions = {
   },
   column: c => { jiraColumn = c; render(view); },
   compose: id => {
-    const next = { screen: 'compose', app: view.app, id: id || view.id, key: crypto.randomUUID() };
-    delete lastFocus[keyOf(next)];
-    go(next);
+    if (id === 'new' && LIVE && live.agents[view.app].projects.length > 1) { delete lastFocus[`pick/${view.app}/`]; return go({ screen: 'pick', app: view.app }); }
+    writeTo(id);
   },
   back,
   send: () => {
@@ -232,7 +242,7 @@ const actions = {
   },
   project: id => {
     live.agents[view.app].project = id;
-    for (const b of root.querySelectorAll('[data-act=project]')) b.setAttribute('aria-pressed', b.dataset.value === id);
+    writeTo('new', true);
   },
   answer: value => {
     const [decision, id] = value.split(' ');
